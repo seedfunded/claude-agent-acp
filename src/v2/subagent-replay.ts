@@ -75,7 +75,7 @@ import {
   trackResponseModel,
   type ReplayChild as SharedReplayChild,
 } from "../subagent-replay.js";
-import type { SubagentStatus, SubagentStatusEntry } from "../subagent-status.js";
+import type { SubagentStatus, ReportedSubagent } from "../subagent-status.js";
 import { taskNotificationsOf } from "../task-notifications.js";
 import type { V2UpdateTranslator } from "./update-translator.js";
 import { REPLAY_COMPLETE } from "./setup.js";
@@ -207,7 +207,7 @@ export class SubagentReplay {
   }
 
   /** A status read: the status of each announced child (see `SubagentStatus.transcriptEntries`). */
-  statusEntries(): SubagentStatusEntry[] {
+  statusEntries(): ReportedSubagent[] {
     return (
       this.status?.transcriptEntries(this.transcript.children.values(), this.host.sessionId) ?? []
     );

@@ -408,7 +408,7 @@ class StatusSession {
     readonly sessionId: string,
     private readonly project: string,
     readonly directory: string,
-    private readonly cwd: string,
+    readonly cwd: string,
   ) {}
 
   private fileOf(agentId?: string): string {
@@ -522,7 +522,7 @@ class StatusSession {
     });
   }
 
-  answer(agentId: string, text = "Report") {
+  answer(agentId: string | undefined, text = "Report") {
     return this.assistant(agentId, [{ type: "text", text }], "end_turn");
   }
 
@@ -888,6 +888,159 @@ describe.each(["air", "rfd", "v2"] as const)("status _session/read (%s)", (form)
           sessionUpdate: "session_info_update",
           title,
         });
+      }
+    } finally {
+      await r.dispose();
+    }
+  });
+
+  it("answers each poll as a reader without a checkpoint does, and renders only for the root", async () => {
+    // Tools outside the shell and file tools keep the checkpoint. A Skill call
+    // resolves its skill file from the working directory.
+    const call = async (id: string, name: string, input: object) => {
+      await session.assistant(undefined, [{ type: "tool_use", id, name, input }]);
+      await session.user(undefined, [{ type: "tool_result", tool_use_id: id, content: "ok" }]);
+    };
+    await call("toolu_search", "ToolSearch", { query: "select:Monitor" });
+    await call("toolu_skill", "Skill", { skill: "demo" });
+    await call("toolu_mcp", "mcp__docs__search", { query: "read" });
+    const r = await reader(form);
+    try {
+      const first = await r.read({ sessionId, replayFrom: start, ...status });
+      let current = first.response.cursorId!;
+      // A poll of the reader with a checkpoint, and the same poll of a new reader.
+      const poll = async () => {
+        const params = { sessionId, replayFrom: { type: "cursor", cursorId: current }, ...status };
+        const answer = (read: Read) =>
+          read(params).catch((error: { data?: { reason?: string } }) => ({
+            response: {} as { cursorId?: string },
+            frames: [],
+            refused: error.data?.reason,
+          }));
+        vi.mocked(getSessionMessages).mockClear();
+        const warm = await answer(r.read);
+        const rendered = vi.mocked(getSessionMessages).mock.calls.length > 0;
+        const fresh = await reader(form);
+        try {
+          expect(warm).toEqual(await answer(fresh.read));
+        } finally {
+          await fresh.dispose();
+        }
+        current = warm.response.cursorId ?? current;
+        return { ...warm, rendered };
+      };
+
+      expect((await poll()).rendered).toBe(false);
+      // A child grows: the same history, the status with its new size.
+      await session.bash(session.agentIdOf("bgrun"));
+      const grown = await poll();
+      expect(grown.rendered).toBe(false);
+      expect(grown.response.cursorId).toBe(first.response.cursorId);
+      expect(statusOf(grown.frames)).not.toEqual(statusOf(first.frames));
+      expect((await poll()).rendered).toBe(false);
+      // A nested child ends in its parent's transcript: a launch result that the root render shows.
+      await session.answer(session.agentIdOf("nestedrun")!);
+      await session.result(session.agentIdOf("outer"), session.launchOf("nestedrun"), "Report");
+      expect((await poll()).rendered).toBe(true);
+      expect((await poll()).rendered).toBe(false);
+      // The root grows.
+      await session.bash(undefined);
+      const appended = await poll();
+      expect(appended.rendered).toBe(true);
+      expect(appended.response.cursorId).not.toBe(first.response.cursorId);
+      expect((await poll()).rendered).toBe(false);
+      // The skill file appears.
+      const skill = path.join(session.cwd, ".claude", "skills", "demo");
+      await mkdir(skill, { recursive: true });
+      await writeFile(path.join(skill, "SKILL.md"), "---\nname: demo\n---\nDemo\n");
+      const resolved = await poll();
+      expect(resolved.rendered).toBe(true);
+      if ("refused" in resolved) {
+        // AIR shows the skill file on the rendered call: the cursor cannot continue.
+        expect(resolved.refused).toBe("invalid_cursor");
+        current = (await r.read({ sessionId, replayFrom: start, ...status })).response.cursorId!;
+      }
+      expect((await poll()).rendered).toBe(false);
+      // ExitPlanMode renders from its plan file, which no checkpoint observes.
+      await call("toolu_plan", "ExitPlanMode", { plan: "Plan", planFilePath: "/missing/plan.md" });
+      expect((await poll()).rendered).toBe(true);
+      expect((await poll()).rendered).toBe(true);
+    } finally {
+      await r.dispose();
+    }
+  }, 30_000);
+
+  it("sends the history that it read when the root grows during the read", async () => {
+    const r = await reader(form);
+    try {
+      const first = await r.read({ sessionId, replayFrom: start, ...status });
+      await session.bash(undefined);
+      // The terminal appends while the reader reads the root.
+      const read = resumedSession.readTranscriptEntriesOf;
+      const entries = vi
+        .spyOn(resumedSession, "readTranscriptEntriesOf")
+        .mockImplementationOnce(async (...args) => {
+          const records = await read(...args);
+          await session.answer(undefined, "Written during the read");
+          return records;
+        });
+      const during = await r.read({
+        sessionId,
+        replayFrom: { type: "cursor", cursorId: first.response.cursorId },
+        ...status,
+      });
+      entries.mockRestore();
+      const texts = (frames: SessionReadFrame[]) => JSON.stringify(frames);
+      expect(during.response.cursorId).not.toBe(first.response.cursorId);
+      expect(texts(during.frames)).not.toContain("Written during the read");
+      // The next poll sends the rest.
+      const next = await r.read({
+        sessionId,
+        replayFrom: { type: "cursor", cursorId: during.response.cursorId },
+        ...status,
+      });
+      expect(texts(next.frames)).toContain("Written during the read");
+    } finally {
+      await r.dispose();
+    }
+  });
+
+  it("renders again when the history changes between the renders of a read", async () => {
+    // ExitPlanMode keeps no checkpoint, so the read checks its render with a second one.
+    await session.assistant(undefined, [
+      { type: "tool_use", id: "toolu_plan", name: "ExitPlanMode", input: { plan: "Plan" } },
+    ]);
+    const r = await reader(form);
+    try {
+      const first = await r.read({ sessionId, replayFrom: start, ...status });
+      await session.bash(undefined);
+      const read = resumedSession.readTranscriptEntriesOf;
+      const entries = vi
+        .spyOn(resumedSession, "readTranscriptEntriesOf")
+        .mockImplementationOnce(async (...args) => {
+          const records = await read(...args);
+          await session.answer(undefined, "Written during the read");
+          return records;
+        });
+      const during = await r.read({
+        sessionId,
+        replayFrom: { type: "cursor", cursorId: first.response.cursorId },
+        ...status,
+      });
+      // The first render, the second one that differs, and the third one that checks it.
+      expect(entries).toHaveBeenCalledTimes(3);
+      entries.mockRestore();
+      expect(JSON.stringify(during.frames)).toContain("Written during the read");
+      const fresh = await reader(form);
+      try {
+        const params = {
+          sessionId,
+          replayFrom: { type: "cursor", cursorId: first.response.cursorId },
+          ...status,
+        };
+        expect(during).toEqual(await fresh.read(params));
+      } finally {
+        await fresh.dispose();
       }
     } finally {
       await r.dispose();

@@ -60,7 +60,15 @@ export async function renderSessionRead(
   }
   if (subagentStatus) {
     subagentStatus.report(subagents?.statusEntries() ?? []);
-    return { frames, cwd, historyEnd, title, storage, status: subagentStatus.frame(sessionId, 2) };
+    return {
+      frames,
+      cwd,
+      historyEnd,
+      title,
+      storage,
+      status: subagentStatus.frame(sessionId, 2),
+      statusSource: subagentStatus,
+    };
   }
   return { frames, cwd, historyEnd, title, storage };
 }

@@ -63,7 +63,7 @@ import {
   type SubagentHistory,
   type SubagentRecord,
 } from "./subagent-history.js";
-import type { NestedLaunches, SubagentStatus, SubagentStatusEntry } from "./subagent-status.js";
+import type { NestedLaunches, SubagentStatus, ReportedSubagent } from "./subagent-status.js";
 
 type Publish = (notification: AcpSessionNotification) => Promise<void>;
 
@@ -356,7 +356,7 @@ export class RfdSubagentReplay {
   }
 
   /** The status of each announced child (see `SubagentStatus.transcriptEntries`). */
-  statusEntries(status: SubagentStatus, rootSessionId: string): SubagentStatusEntry[] {
+  statusEntries(status: SubagentStatus, rootSessionId: string): ReportedSubagent[] {
     return status.transcriptEntries(this.transcript.children.values(), rootSessionId);
   }
 

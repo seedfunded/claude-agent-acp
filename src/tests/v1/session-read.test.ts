@@ -216,18 +216,16 @@ describe("_session/read on v1", () => {
     }
   });
 
-  it("finds an append that arrives after the confirmation transcript was read", async () => {
+  it("finds an append that arrives after the transcript was read", async () => {
     await store(history);
     const actual = await vi.importActual<typeof import("@anthropic-ai/claude-agent-sdk")>(
       "@anthropic-ai/claude-agent-sdk",
     );
-    vi.mocked(getSessionMessages)
-      .mockImplementationOnce(actual.getSessionMessages)
-      .mockImplementationOnce(async (...args) => {
-        const messages = await actual.getSessionMessages(...args);
-        await store([...history, transcriptUser("u2", "Second question")]);
-        return messages;
-      });
+    vi.mocked(getSessionMessages).mockImplementationOnce(async (...args) => {
+      const messages = await actual.getSessionMessages(...args);
+      await store([...history, transcriptUser("u2", "Second question")]);
+      return messages;
+    });
 
     const { agent, updates } = captureUpdates();
     try {
@@ -263,7 +261,8 @@ describe("_session/read on v1", () => {
 
   it.each([
     ["Read", false],
-    ["Skill", true],
+    ["Skill", false],
+    ["ExitPlanMode", true],
   ])("checks whether %s replay needs a full scan", async (name, needsReplay) => {
     const toolId = "toolu_saved";
     await store([
@@ -279,7 +278,11 @@ describe("_session/read on v1", () => {
               id: toolId,
               name,
               input:
-                name === "Read" ? { file_path: path.join(cwd, "saved.txt") } : { skill: "example" },
+                name === "Read"
+                  ? { file_path: path.join(cwd, "saved.txt") }
+                  : name === "Skill"
+                    ? { skill: "example" }
+                    : { plan: "Plan" },
             },
           ],
         },

@@ -74,11 +74,28 @@ export type NestedLaunches = {
 
 const NO_LAUNCHES: NestedLaunches = { messages: [], notifications: [] };
 
+/** The state of a child that has no end: `running` or `idle` from the end of its transcript (see `activity`). */
+const ACTIVITY = Symbol("activity");
+/** {@link ACTIVITY} as a `WorkState` object, for the RFD form and v2. */
+const ACTIVITY_STATE = Symbol("activity state");
+
+/**
+ * One reported child, before the end of its transcript fills it in. A status
+ * read with the same root render and other transcript ends reuses it (see
+ * {@link SubagentStatus.adopt}).
+ */
+export type ReportedSubagent = {
+  sessionId: string;
+  parentSessionId: string | undefined;
+  record: SubagentRecord | undefined;
+  state: SubagentStatusEntry["state"] | typeof ACTIVITY | typeof ACTIVITY_STATE;
+};
+
 export class SubagentStatus {
   private readonly tails = new Map<string, ChildTail>();
   /** The launches of each child that launched children, by its agent id. */
   private readonly nested = new Map<string, NestedLaunches>();
-  private reported: SubagentStatusEntry[] = [];
+  private reported: ReportedSubagent[] = [];
 
   private constructor(readonly history: SubagentHistory) {}
 
@@ -133,7 +150,7 @@ export class SubagentStatus {
       notifiedState?: SubagentState;
     },
     parentSessionId: string | undefined,
-  ): SubagentStatusEntry {
+  ): ReportedSubagent {
     const record = this.history.agents.get(launchId);
     const end = child.reconstructable
       ? (child.notifiedState ??
@@ -141,12 +158,12 @@ export class SubagentStatus {
         (record?.background ? undefined : child.terminalState))
       : "disconnected";
     // Without a metadata file there is no transcript to show that the child runs, as in the full replay.
-    return this.entry(
-      child.sessionId,
+    return {
+      sessionId: child.sessionId,
       parentSessionId,
       record,
-      end ?? (record ? this.activity(record) : "disconnected"),
-    );
+      state: end ?? (record ? ACTIVITY : "disconnected"),
+    };
   }
 
   /**
@@ -154,24 +171,39 @@ export class SubagentStatus {
    * and on v2: the end of each (see `replayEndState`), or `running` or `idle`
    * while it has none.
    */
-  transcriptEntries(children: Iterable<ReplayChild>, rootSessionId: string): SubagentStatusEntry[] {
+  transcriptEntries(children: Iterable<ReplayChild>, rootSessionId: string): ReportedSubagent[] {
     return [...children]
       .filter((child) => child.announced)
       .map((child) => {
         const ended =
           child.notified ?? (child.record.stoppedByUser ? "cancelled" : child.launchEnd);
-        return this.entry(
-          child.sessionId,
-          child.parentSessionId === rootSessionId ? undefined : child.parentSessionId,
-          child.record,
-          ended ? replayEndState(child) : { state: this.activity(child.record) },
-        );
+        return {
+          sessionId: child.sessionId,
+          parentSessionId:
+            child.parentSessionId === rootSessionId ? undefined : child.parentSessionId,
+          record: child.record,
+          state: ended ? replayEndState(child) : ACTIVITY_STATE,
+        };
       });
   }
 
   /** Takes the entries of the replay's announced children. */
-  report(entries: SubagentStatusEntry[]): void {
+  report(entries: ReportedSubagent[]): void {
     this.reported = entries;
+  }
+
+  /**
+   * Takes the reported children of `earlier`, a status read of the same root
+   * render. The render depends on the transcripts of the children only through
+   * their launches, so it holds when {@link launchesDigest} of both is equal.
+   */
+  adopt(earlier: SubagentStatus): void {
+    this.reported = earlier.reported;
+  }
+
+  /** The launches of the nested children, which the root render shows (see {@link launches}). */
+  launchesDigest(): string {
+    return JSON.stringify([...this.nested].sort(([a], [b]) => a.localeCompare(b)));
   }
 
   /**
@@ -185,12 +217,28 @@ export class SubagentStatus {
       sessionId,
       update:
         protocol === 2
-          ? { sessionUpdate: "_subagent_status", subagents: this.reported }
+          ? { sessionUpdate: "_subagent_status", subagents: this.entries() }
           : {
               sessionUpdate: "session_info_update",
-              _meta: { sessionRead: { subagents: this.reported } },
+              _meta: { sessionRead: { subagents: this.entries() } },
             },
     };
+  }
+
+  /** The reported children, with the ends of their transcripts. */
+  private entries(): SubagentStatusEntry[] {
+    return this.reported.map(({ sessionId, parentSessionId, record, state }) =>
+      this.entry(
+        sessionId,
+        parentSessionId,
+        record,
+        state === ACTIVITY
+          ? this.activity(record)
+          : state === ACTIVITY_STATE
+            ? { state: this.activity(record) }
+            : state,
+      ),
+    );
   }
 
   /** `idle` when the child's last turn ended (see `tailOf`). A writer that died stays `running`. */
